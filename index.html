@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GP Sleigh Ride — Fullscreen 2D Gaussian Process Runner</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="gameRoot" class="viewport">
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Top Floating HUD -->
+    <header class="hud-top">
+      <div class="hud-group">
+        <div class="glass-pill">
+          <span class="label">Dist</span>
+          <span id="hudDistance" class="value">0m</span>
+        </div>
+        <div class="glass-pill gifts">
+          <span class="label">Gifts</span>
+          <span id="hudGifts" class="value">0</span>
+        </div>
+        <div class="glass-pill">
+          <span class="label">Score</span>
+          <span id="hudScore" class="value">0</span>
+        </div>
+        <div class="glass-pill best">
+          <span class="label">Best</span>
+          <span id="hudBest" class="value">0</span>
+        </div>
+        <div class="glass-pill lml">
+          <span class="label">LML</span>
+          <span id="badgeLml" class="value">0.0</span>
+        </div>
+      </div>
+
+      <div class="hud-group">
+        <button id="btnEditData" class="hud-btn" type="button" title="Click canvas to add/remove data points (E)">✎ Edit Points</button>
+        <button id="btnPause" class="hud-btn" type="button" title="Pause / Resume (P)">⏸ Pause</button>
+        <button id="btnMute" class="hud-btn" type="button" title="Mute / Unmute (M)">🔊</button>
+        <button id="btnFullscreen" class="hud-btn" type="button" title="Toggle Fullscreen (F)">⛶ Fullscreen</button>
+      </div>
+    </header>
+
+    <!-- Center Overlays -->
+    <div class="center-overlay">
+      <div id="overlayStart" class="overlay-card">
+        <h2>🛷 Gaussian Process Sleigh Ride</h2>
+        <p>
+          Endless winter runner on real-time Gaussian Process terrain. Jump over pines, snowmen &amp;
+          flying <strong>oliebollen</strong> tossed by Tilburgers, watch out for swooping <strong>seagulls</strong>
+          in mid-air, and collect glowing <strong>2σ uncertainty gifts</strong>.<br />
+          Switch kernels, tune hyperparameters, or redraw data anytime from the dock below!
+        </p>
+        <div class="btn-row">
+          <button id="btnStart" class="btn festive" type="button">▶ Start Ride (Space)</button>
+          <button id="btnStartTune" class="btn primary" type="button">🎛 Tune GP First</button>
+        </div>
+      </div>
+
+      <div id="overlayPause" class="overlay-card hidden">
+        <h2>Paused</h2>
+        <p>Use the dock below to switch kernels, tune hyperparameters, redraw data, or toggle <strong>Edit Points</strong>.</p>
+        <div class="btn-row">
+          <button id="btnResume" class="btn primary" type="button">▶ Resume (P)</button>
+          <button id="btnRestartPause" class="btn" type="button">↻ Restart (R)</button>
+        </div>
+      </div>
+
+      <div id="overlayGameOver" class="overlay-card hidden">
+        <h2>❄️ Sleigh Wipeout!</h2>
+        <div class="overlay-stats">
+          <div class="stat-box">
+            <div class="k">Distance</div>
+            <div id="goDist" class="v">0m</div>
+          </div>
+          <div class="stat-box">
+            <div class="k">Gifts</div>
+            <div id="goGifts" class="v">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="k">Score</div>
+            <div id="goScore" class="v">0</div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="btnRetry" class="btn festive" type="button">▶ Ride Again (Space)</button>
+          <button id="btnRetryNewData" class="btn primary" type="button">🎲 Redraw Data &amp; Ride</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game Floating Bottom GP Dock + Collapsible Hyperparameters Drawer -->
+    <section class="gp-dock-wrap" aria-label="In-Game Gaussian Process Controls">
+      <div id="gpDrawer" class="gp-drawer hidden">
+        <div class="drawer-header">
+          <span id="kernelFormula" class="kernel-formula">k(r) = σ_f² · exp(-r² / 2ℓ²)</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:11px; color:var(--muted);">Surface:</span>
+            <div class="segmented" role="group" aria-label="Ride Surface">
+              <button id="modeMean" class="active" type="button">Mean μ(x)</button>
+              <button id="modeSample" type="button">Sample f(x)</button>
+            </div>
+            <button id="btnCloseDrawer" class="btn" type="button" style="padding:4px 8px;">✕</button>
+          </div>
+        </div>
+
+        <div class="sliders-grid">
+          <div class="slider-item">
+            <div class="slider-top">
+              <label for="sliderL">Lengthscale (ℓ)</label>
+              <span id="valL" class="val">1.60</span>
+            </div>
+            <input id="sliderL" type="range" min="0.4" max="4.5" step="0.05" value="1.6" />
+          </div>
+
+          <div class="slider-item">
+            <div class="slider-top">
+              <label for="sliderSf">Signal Std (σ_f)</label>
+              <span id="valSf" class="val">1.05</span>
+            </div>
+            <input id="sliderSf" type="range" min="0.3" max="2.2" step="0.05" value="1.05" />
+          </div>
+
+          <div class="slider-item">
+            <div class="slider-top">
+              <label for="sliderSn">Noise Std (σ_n)</label>
+              <span id="valSn" class="val">0.25</span>
+            </div>
+            <input id="sliderSn" type="range" min="0.05" max="1.2" step="0.02" value="0.25" />
+          </div>
+
+          <div id="extraParamWrap" class="slider-item hidden">
+            <div class="slider-top">
+              <label id="extraLabel" for="sliderExtra">Period (p)</label>
+              <span id="valExtra" class="val">4.50</span>
+            </div>
+            <input id="sliderExtra" type="range" min="1.5" max="10" step="0.1" value="4.5" />
+          </div>
+
+          <div class="slider-item">
+            <div class="slider-top">
+              <label for="sliderSpacing">Data Spacing (Δx)</label>
+              <span id="valSpacing" class="val">2.1</span>
+            </div>
+            <input id="sliderSpacing" type="range" min="1.0" max="4.2" step="0.1" value="2.1" />
+          </div>
+        </div>
+
+        <div class="drawer-footer">
+          <div class="check-group">
+            <label class="check-label"><input id="chkBand" type="checkbox" checked /> ±2σ Band</label>
+            <label class="check-label"><input id="chkGhosts" type="checkbox" checked /> Ghost Samples</label>
+            <label class="check-label"><input id="chkData" type="checkbox" checked /> Data Points</label>
+          </div>
+          <div class="keys-hint">
+            <span><kbd>Space</kbd>/<kbd>↑</kbd> Jump ×2</span>
+            <span><kbd>↓</kbd> Duck</span>
+            <span><kbd>1</kbd>–<kbd>6</kbd> Kernels</span>
+            <span><kbd>D</kbd> Redraw</span>
+            <span><kbd>N</kbd> Sample</span>
+            <span><kbd>A</kbd> Auto-Fit</span>
+            <span><kbd>H</kbd> Sliders</span>
+            <span><kbd>F</kbd> Fullscreen</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Always-Available In-Game Dock -->
+      <div class="gp-dock">
+        <div id="kernelStrip" class="kernel-strip" role="group" aria-label="Select Kernel"></div>
+        <div class="dock-divider"></div>
+        <button id="btnToggleDrawer" class="btn" type="button" title="Open/Close Hyperparameters (H)">🎛 Tune (H)</button>
+        <button id="btnRedrawData" class="btn primary" type="button" title="Generate new observations (D)">🎲 Redraw</button>
+        <button id="btnResample" class="btn" type="button" title="Draw new posterior function sample (N)">✨ Sample</button>
+        <button id="btnAutoFit" class="btn mint" type="button" title="Maximize Log Marginal Likelihood (A)">⚡ Auto-Fit</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="gp.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
