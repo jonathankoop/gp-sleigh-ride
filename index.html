@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>GP Sleigh Ride — Fullscreen 2D Gaussian Process Runner</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -25,21 +27,21 @@
           <span class="label">Score</span>
           <span id="hudScore" class="value">0</span>
         </div>
-        <div class="glass-pill best">
+        <div class="glass-pill best hide-xs">
           <span class="label">Best</span>
           <span id="hudBest" class="value">0</span>
         </div>
-        <div class="glass-pill lml">
+        <div class="glass-pill lml hide-sm">
           <span class="label">LML</span>
           <span id="badgeLml" class="value">0.0</span>
         </div>
       </div>
 
       <div class="hud-group">
-        <button id="btnEditData" class="hud-btn" type="button" title="Click canvas to add/remove data points (E)">✎ Edit Points</button>
-        <button id="btnPause" class="hud-btn" type="button" title="Pause / Resume (P)">⏸ Pause</button>
+        <button id="btnEditData" class="hud-btn" type="button" title="Click canvas to add/remove data points (E)">✎<span class="btn-label"> Edit Points</span></button>
+        <button id="btnPause" class="hud-btn" type="button" title="Pause / Resume (P)">⏸<span class="btn-label"> Pause</span></button>
         <button id="btnMute" class="hud-btn" type="button" title="Mute / Unmute (M)">🔊</button>
-        <button id="btnFullscreen" class="hud-btn" type="button" title="Toggle Fullscreen (F)">⛶ Fullscreen</button>
+        <button id="btnFullscreen" class="hud-btn" type="button" title="Toggle Fullscreen (F)">⛶<span class="btn-label"> Fullscreen</span></button>
       </div>
     </header>
 
@@ -85,10 +87,16 @@
           </div>
         </div>
         <div class="btn-row">
-          <button id="btnRetry" class="btn festive" type="button">▶ Ride Again (Space)</button>
-          <button id="btnRetryNewData" class="btn primary" type="button">🎲 Redraw Data &amp; Ride</button>
+          <button id="btnRetry" class="btn festive" type="button">▶ Ride Again</button>
+          <button id="btnRetryNewData" class="btn primary" type="button">🎲 Redraw Data</button>
         </div>
       </div>
+    </div>
+
+    <!-- Mobile Touch Action Controls (shown on touch devices during play) -->
+    <div id="touchControls" class="touch-controls">
+      <button id="btnTouchDuck" class="touch-pad" type="button" aria-label="Fast-dive or duck">↓ Dive</button>
+      <button id="btnTouchJump" class="touch-pad primary" type="button" aria-label="Jump or double-jump">↑ Jump</button>
     </div>
 
     <!-- In-Game Floating Bottom GP Dock + Collapsible Hyperparameters Drawer -->
@@ -96,8 +104,7 @@
       <div id="gpDrawer" class="gp-drawer hidden">
         <div class="drawer-header">
           <span id="kernelFormula" class="kernel-formula">k(r) = σ_f² · exp(-r² / 2ℓ²)</span>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span style="font-size:11px; color:var(--muted);">Surface:</span>
+          <div class="drawer-head-right">
             <div class="segmented" role="group" aria-label="Ride Surface">
               <button id="modeMean" class="active" type="button">Mean μ(x)</button>
               <button id="modeSample" type="button">Sample f(x)</button>
@@ -154,7 +161,7 @@
             <label class="check-label"><input id="chkGhosts" type="checkbox" checked /> Ghost Samples</label>
             <label class="check-label"><input id="chkData" type="checkbox" checked /> Data Points</label>
           </div>
-          <div class="keys-hint">
+          <div class="keys-hint hide-sm">
             <span><kbd>Space</kbd>/<kbd>↑</kbd> Jump ×2</span>
             <span><kbd>↓</kbd> Duck</span>
             <span><kbd>1</kbd>–<kbd>6</kbd> Kernels</span>
@@ -167,14 +174,16 @@
         </div>
       </div>
 
-      <!-- Compact Always-Available In-Game Dock -->
+      <!-- Compact Always-Available In-Game Dock (single scrollable row on mobile) -->
       <div class="gp-dock">
         <div id="kernelStrip" class="kernel-strip" role="group" aria-label="Select Kernel"></div>
         <div class="dock-divider"></div>
-        <button id="btnToggleDrawer" class="btn" type="button" title="Open/Close Hyperparameters (H)">🎛 Tune (H)</button>
-        <button id="btnRedrawData" class="btn primary" type="button" title="Generate new observations (D)">🎲 Redraw</button>
-        <button id="btnResample" class="btn" type="button" title="Draw new posterior function sample (N)">✨ Sample</button>
-        <button id="btnAutoFit" class="btn mint" type="button" title="Maximize Log Marginal Likelihood (A)">⚡ Auto-Fit</button>
+        <div class="dock-actions">
+          <button id="btnToggleDrawer" class="btn" type="button" title="Open/Close Hyperparameters (H)">🎛 Tune</button>
+          <button id="btnRedrawData" class="btn primary" type="button" title="Generate new observations (D)">🎲 Redraw</button>
+          <button id="btnResample" class="btn" type="button" title="Draw new posterior function sample (N)">✨ Sample</button>
+          <button id="btnAutoFit" class="btn mint" type="button" title="Maximize Log Marginal Likelihood (A)">⚡ Auto-Fit</button>
+        </div>
       </div>
     </section>
   </div>

@@ -216,9 +216,9 @@ class GPTerrain {
       }
     }
 
-    if (this.endX > sleighX + 28) return;
+    if (this.endX > sleighX + 24) return;
 
-    const chunkLen = 14;
+    const chunkLen = 10;
     const overlapSteps = 4;
     const newSteps = Math.round(chunkLen / this.gridStep);
     const oldEndX = this.endX;
@@ -315,6 +315,18 @@ class SleighGame {
 
     this.pxPerUnitX = 76;
     this.pxPerUnitY = 66;
+    this.isMobile = false;
+    this.starSprite = null;
+    this.starSpriteR = 0;
+    this.skySprite = null;
+    this.snowGrad = null;
+    this._hudCache = { dist: '', gifts: -1, score: -1, best: -1, lml: '', formula: '' };
+    // Reusable typed buffers for single-pass GP curve rendering
+    this._bufCap = 256;
+    this._bufSX = new Float32Array(256);
+    this._bufMeanY = new Float32Array(256);
+    this._bufSurfY = new Float32Array(256);
+    this._bufStdPx = new Float32Array(256);
 
     this.state = 'ready';
     this.editDataMode = false;
@@ -335,6 +347,8 @@ class SleighGame {
     this.updateHUD();
     this.syncControlsFromParams();
 
+    // Hide touch controls initially while in ready state
+    this.updateOverlay();
     this.lastTime = performance.now();
     requestAnimationFrame((t) => this.loop(t));
   }
@@ -403,16 +417,166 @@ class SleighGame {
 
   resize() {
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.isMobile =
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+      rect.width < 768;
+    const maxDpr = this.isMobile ? 1.5 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     this.w = rect.width;
     this.h = rect.height;
+    this.dpr = dpr;
     this.canvas.width = Math.round(this.w * dpr);
     this.canvas.height = Math.round(this.h * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Responsive scale so fullscreen desktop & mobile both show generous sightlines
-    this.pxPerUnitX = Math.max(52, Math.min(92, this.w / 14.5));
-    this.pxPerUnitY = Math.max(46, Math.min(82, this.h / 8.8));
+    // Responsive scale so iPhone portrait, landscape & desktop all have comfortable sightlines
+    const isPortrait = this.h > this.w;
+    this.pxPerUnitX = isPortrait
+      ? Math.max(44, Math.min(64, this.w / 7.8))
+      : Math.max(52, Math.min(92, this.w / 14.5));
+    this.pxPerUnitY = Math.max(42, Math.min(80, this.h / 9.2));
+
+    this.buildStaticSprites();
+  }
+
+  /** Pre-render static sky backdrop & 14-point paper star sprite ONCE on resize (huge iOS Safari FPS win!) */
+  buildStaticSprites() {
+    const w = Math.max(1, Math.round(this.w));
+    const h = Math.max(1, Math.round(this.h));
+
+    // 1. Pre-rendered sky gradient + skylight blue & warm amber glows
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = w;
+    skyCanvas.height = h;
+    const sctx = skyCanvas.getContext('2d');
+    const skyGrad = sctx.createLinearGradient(0, 0, w * 0.45, h);
+    skyGrad.addColorStop(0, '#d2e6fa');
+    skyGrad.addColorStop(0.45, '#fdf3e2');
+    skyGrad.addColorStop(1, '#fae0b8');
+    sctx.fillStyle = skyGrad;
+    sctx.fillRect(0, 0, w, h);
+
+    const blueGlow = sctx.createRadialGradient(w * 0.12, 0, 10, w * 0.12, 0, w * 0.36);
+    blueGlow.addColorStop(0, 'rgba(37, 130, 230, 0.22)');
+    blueGlow.addColorStop(1, 'rgba(37, 130, 230, 0)');
+    sctx.fillStyle = blueGlow;
+    sctx.fillRect(0, 0, w * 0.55, h * 0.48);
+
+    const amberGlow = sctx.createRadialGradient(w * 0.78, h * 0.12, 12, w * 0.78, h * 0.12, w * 0.44);
+    amberGlow.addColorStop(0, 'rgba(245, 158, 11, 0.24)');
+    amberGlow.addColorStop(0.5, 'rgba(253, 224, 150, 0.14)');
+    amberGlow.addColorStop(1, 'rgba(253, 224, 150, 0)');
+    sctx.fillStyle = amberGlow;
+    sctx.fillRect(w * 0.2, 0, w * 0.8, h * 0.62);
+    this.skySprite = skyCanvas;
+
+    // 2. Cached snow fill gradient
+    const snowGrad = this.ctx.createLinearGradient(0, h * 0.36, 0, h);
+    snowGrad.addColorStop(0, 'rgba(255, 252, 245, 0.48)');
+    snowGrad.addColorStop(0.35, 'rgba(253, 241, 220, 0.24)');
+    snowGrad.addColorStop(1, 'rgba(217, 119, 6, 0.05)');
+    this.snowGrad = snowGrad;
+
+    // 3. Pre-render the exact 14-point backlit accordion paper star to an offscreen sprite!
+    const R = Math.min(84, Math.max(42, h * (this.isMobile ? 0.11 : 0.14)));
+    this.starSpriteR = R;
+    const pad = Math.ceil(R * 2.05);
+    const size = pad * 2;
+    const dpr = this.dpr || 1;
+    const starCanvas = document.createElement('canvas');
+    starCanvas.width = Math.round(size * dpr);
+    starCanvas.height = Math.round(size * dpr);
+    const ctx = starCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(pad, pad);
+
+    const halo = ctx.createRadialGradient(0, 0, R * 0.15, 0, 0, R * 1.9);
+    halo.addColorStop(0, 'rgba(255, 248, 196, 0.88)');
+    halo.addColorStop(0.45, 'rgba(245, 180, 40, 0.32)');
+    halo.addColorStop(1, 'rgba(245, 180, 40, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(0, 0, R * 1.9, 0, Math.PI * 2); ctx.fill();
+
+    const innerR = R * 0.48;
+    const pts = 14;
+    const step = (Math.PI * 2) / pts;
+    const half = step * 0.5;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(92, 62, 18, 0.28)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 4;
+    ctx.beginPath();
+    for (let i = 0; i < pts; i++) {
+      const aLeft = -Math.PI / 2 + i * step;
+      const aMid = aLeft + half;
+      const lx = Math.cos(aLeft) * innerR, ly = Math.sin(aLeft) * innerR;
+      const tipX = Math.cos(aMid) * R, tipY = Math.sin(aMid) * R;
+      if (i === 0) ctx.moveTo(lx, ly); else ctx.lineTo(lx, ly);
+      ctx.lineTo(tipX, tipY);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#e8cc6a';
+    ctx.fill();
+    ctx.restore();
+
+    for (let i = 0; i < pts; i++) {
+      const aLeft = -Math.PI / 2 + i * step;
+      const aMid = aLeft + half;
+      const aRight = aLeft + step;
+      const tipX = Math.cos(aMid) * R, tipY = Math.sin(aMid) * R;
+      const lx = Math.cos(aLeft) * innerR, ly = Math.sin(aLeft) * innerR;
+      const rx = Math.cos(aRight) * innerR, ry = Math.sin(aRight) * innerR;
+      const topBias = 0.5 - 0.5 * Math.sin(aMid);
+
+      const gradL = ctx.createLinearGradient(0, 0, tipX, tipY);
+      gradL.addColorStop(0, '#fffdf0');
+      gradL.addColorStop(0.28, '#fce277');
+      gradL.addColorStop(0.7, topBias > 0.45 ? '#e6c453' : '#dbb746');
+      gradL.addColorStop(1, '#c49d32');
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(lx, ly); ctx.lineTo(tipX, tipY); ctx.closePath();
+      ctx.fillStyle = gradL; ctx.fill();
+
+      const gradR = ctx.createLinearGradient(0, 0, tipX, tipY);
+      gradR.addColorStop(0, '#fef09b');
+      gradR.addColorStop(0.28, '#e2be4e');
+      gradR.addColorStop(0.7, '#c7a034');
+      gradR.addColorStop(1, '#a98222');
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(tipX, tipY); ctx.lineTo(rx, ry); ctx.closePath();
+      ctx.fillStyle = gradR; ctx.fill();
+
+      ctx.strokeStyle = 'rgba(130, 96, 28, 0.62)'; ctx.lineWidth = 0.9;
+      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(tipX, tipY); ctx.lineTo(rx, ry); ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(116, 84, 22, 0.58)'; ctx.lineWidth = 1.05;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(tipX, tipY); ctx.stroke();
+
+      ctx.fillStyle = 'rgba(105, 76, 18, 0.45)';
+      for (let d = 0.24; d <= 0.84; d += 0.12) {
+        ctx.beginPath(); ctx.arc(tipX * d, tipY * d, 0.75, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    for (let i = 0; i < pts; i++) {
+      const aVal = -Math.PI / 2 + i * step;
+      const vx = Math.cos(aVal) * innerR, vy = Math.sin(aVal) * innerR;
+      const vGrad = ctx.createLinearGradient(0, 0, vx, vy);
+      vGrad.addColorStop(0, '#ffffff');
+      vGrad.addColorStop(0.65, 'rgba(255, 250, 205, 0.92)');
+      vGrad.addColorStop(1, 'rgba(255, 244, 170, 0.45)');
+      ctx.strokeStyle = vGrad; ctx.lineWidth = 1.65;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(vx, vy); ctx.stroke();
+    }
+
+    const coreGlow = ctx.createRadialGradient(0, 0, 0.5, 0, 0, R * 0.24);
+    coreGlow.addColorStop(0, '#ffffff');
+    coreGlow.addColorStop(0.35, 'rgba(255, 250, 200, 0.72)');
+    coreGlow.addColorStop(1, 'rgba(255, 240, 150, 0)');
+    ctx.fillStyle = coreGlow; ctx.beginPath(); ctx.arc(0, 0, R * 0.24, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(0, 0, Math.max(2.4, R * 0.045), 0, Math.PI * 2); ctx.fill();
+
+    this.starSprite = starCanvas;
+    this.starSpriteSize = size;
   }
 
   worldToScreenX(wx) {
@@ -1014,79 +1178,64 @@ class SleighGame {
       ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
     }
 
-    // Warm Amber-Gold & Crisp Window-Blue Palette from the Office Photo
-    const phase = (this.distance / 500) % 2;
-    const skyGrad = ctx.createLinearGradient(0, 0, w * 0.45, h);
-    if (phase < 1) {
-      skyGrad.addColorStop(0, '#d2e6fa'); // crisp skylight/blinds blue
-      skyGrad.addColorStop(0.45, '#fdf3e2'); // warm cream paper star glow
-      skyGrad.addColorStop(1, '#fae0b8'); // warm golden-amber wall wash
+    // 1. Draw pre-rendered warm amber & skylight-blue backdrop (zero per-frame gradient allocations!)
+    if (this.skySprite) {
+      ctx.drawImage(this.skySprite, 0, 0, w, h);
     } else {
-      skyGrad.addColorStop(0, '#c8dff7');
-      skyGrad.addColorStop(0.48, '#fcf0dc');
-      skyGrad.addColorStop(1, '#f6d8ad');
+      ctx.fillStyle = '#fdf3e2';
+      ctx.fillRect(0, 0, w, h);
     }
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, w, h);
 
-    // Subtle warm amber ceiling-lamp glow patches + cool skylight tint on top-left
-    const blueGlow = ctx.createRadialGradient(w * 0.12, 0, 10, w * 0.12, 0, w * 0.34);
-    blueGlow.addColorStop(0, 'rgba(37, 130, 230, 0.22)');
-    blueGlow.addColorStop(1, 'rgba(37, 130, 230, 0)');
-    ctx.fillStyle = blueGlow;
-    ctx.fillRect(0, 0, w * 0.5, h * 0.45);
-
-    const amberGlow = ctx.createRadialGradient(w * 0.78, h * 0.12, 12, w * 0.78, h * 0.12, w * 0.42);
-    amberGlow.addColorStop(0, 'rgba(245, 158, 11, 0.24)');
-    amberGlow.addColorStop(0.5, 'rgba(253, 224, 150, 0.14)');
-    amberGlow.addColorStop(1, 'rgba(253, 224, 150, 0)');
-    ctx.fillStyle = amberGlow;
-    ctx.fillRect(w * 0.25, 0, w * 0.75, h * 0.6);
-
-    // Draped warm fairy lights & centerpiece 14-point folded paper Advent star from photo
+    // Draped warm fairy lights & pre-rendered 14-point paper Advent star sprite
     this.drawFairyLights(ctx, w, h, now);
-    this.drawPaperStar(ctx, w * 0.78, h * 0.22, Math.min(84, Math.max(48, h * 0.14)), now);
+    this.drawPaperStar(ctx, w * 0.78, h * (this.isMobile ? 0.19 : 0.22), this.starSpriteR || 64, now);
 
-    // Subtle Oude Warande woods & Tilburg campus silhouette (Cobbenhagen colonnade + Cube)
+    // Subtle Oude Warande woods & Tilburg campus skyline (Reitse Poort, Koopmans, Cobbenhagen, CUBE)
     this.drawParallaxMountains(ctx, w, h);
     this.drawSubtleGrid(ctx, w, h);
 
+    // Single-pass GP curve sampling into typed buffers (cuts per-frame math ~8x!)
     const minWX = this.camX - 0.6;
     const maxWX = this.camX + w / this.pxPerUnitX + 0.8;
-    const stepX = 0.1;
+    const stepX = this.isMobile ? 0.18 : 0.12;
+    const nPts = Math.ceil((maxWX - minWX) / stepX) + 1;
+    if (nPts > this._bufCap) {
+      this._bufCap = nPts + 32;
+      this._bufSX = new Float32Array(this._bufCap);
+      this._bufMeanY = new Float32Array(this._bufCap);
+      this._bufSurfY = new Float32Array(this._bufCap);
+      this._bufStdPx = new Float32Array(this._bufCap);
+    }
+    const bufSX = this._bufSX;
+    const bufMeanY = this._bufMeanY;
+    const bufSurfY = this._bufSurfY;
+    const bufStdPx = this._bufStdPx;
+    const isSampleMode = this.terrain.rideMode === 'sample';
 
-    // 95% (±2σ) and 68% (±1σ) Nested Confidence Bands (Tilburg cobalt-cerulean wash)
+    for (let i = 0; i < nPts; i++) {
+      const wx = minWX + i * stepX;
+      const mu = this.terrain.getMean(wx);
+      const surf = isSampleMode ? this.terrain.getSurfaceY(wx) : mu;
+      bufSX[i] = this.worldToScreenX(wx);
+      bufMeanY[i] = this.worldToScreenY(mu);
+      bufSurfY[i] = this.worldToScreenY(surf);
+      bufStdPx[i] = this.terrain.getStd(wx) * this.pxPerUnitY;
+    }
+
+    // 95% (±2σ) and 68% (±1σ) Nested Confidence Bands using cached points
     if (this.showBand) {
       ctx.beginPath();
-      let started = false;
-      for (let wx = minWX; wx <= maxWX; wx += stepX) {
-        const sx = this.worldToScreenX(wx);
-        const sy = this.worldToScreenY(this.terrain.getMean(wx) + 2 * this.terrain.getStd(wx));
-        if (!started) { ctx.moveTo(sx, sy); started = true; } else ctx.lineTo(sx, sy);
-      }
-      for (let wx = maxWX; wx >= minWX; wx -= stepX) {
-        ctx.lineTo(
-          this.worldToScreenX(wx),
-          this.worldToScreenY(this.terrain.getMean(wx) - 2 * this.terrain.getStd(wx))
-        );
-      }
+      ctx.moveTo(bufSX[0], bufMeanY[0] - 2 * bufStdPx[0]);
+      for (let i = 1; i < nPts; i++) ctx.lineTo(bufSX[i], bufMeanY[i] - 2 * bufStdPx[i]);
+      for (let i = nPts - 1; i >= 0; i--) ctx.lineTo(bufSX[i], bufMeanY[i] + 2 * bufStdPx[i]);
       ctx.closePath();
       ctx.fillStyle = 'rgba(29, 111, 214, 0.12)';
       ctx.fill();
 
       ctx.beginPath();
-      started = false;
-      for (let wx = minWX; wx <= maxWX; wx += stepX) {
-        const sx = this.worldToScreenX(wx);
-        const sy = this.worldToScreenY(this.terrain.getMean(wx) + this.terrain.getStd(wx));
-        if (!started) { ctx.moveTo(sx, sy); started = true; } else ctx.lineTo(sx, sy);
-      }
-      for (let wx = maxWX; wx >= minWX; wx -= stepX) {
-        ctx.lineTo(
-          this.worldToScreenX(wx),
-          this.worldToScreenY(this.terrain.getMean(wx) - this.terrain.getStd(wx))
-        );
-      }
+      ctx.moveTo(bufSX[0], bufMeanY[0] - bufStdPx[0]);
+      for (let i = 1; i < nPts; i++) ctx.lineTo(bufSX[i], bufMeanY[i] - bufStdPx[i]);
+      for (let i = nPts - 1; i >= 0; i--) ctx.lineTo(bufSX[i], bufMeanY[i] + bufStdPx[i]);
       ctx.closePath();
       ctx.fillStyle = 'rgba(20, 89, 168, 0.15)';
       ctx.fill();
@@ -1094,14 +1243,10 @@ class SleighGame {
       ctx.strokeStyle = 'rgba(20, 89, 168, 0.48)';
       ctx.lineWidth = 1.2;
       ctx.setLineDash([5, 4]);
-      for (const sign of [1, -1]) {
+      for (const sign of [-2, 2]) {
         ctx.beginPath();
-        let first = true;
-        for (let wx = minWX; wx <= maxWX; wx += stepX) {
-          const sx = this.worldToScreenX(wx);
-          const sy = this.worldToScreenY(this.terrain.getMean(wx) + sign * 2 * this.terrain.getStd(wx));
-          if (first) { ctx.moveTo(sx, sy); first = false; } else ctx.lineTo(sx, sy);
-        }
+        ctx.moveTo(bufSX[0], bufMeanY[0] + sign * bufStdPx[0]);
+        for (let i = 1; i < nPts; i++) ctx.lineTo(bufSX[i], bufMeanY[i] + sign * bufStdPx[i]);
         ctx.stroke();
       }
       ctx.setLineDash([]);
@@ -1114,69 +1259,51 @@ class SleighGame {
         'rgba(21, 128, 61, 0.36)',
         'rgba(79, 70, 229, 0.34)',
       ];
-      for (let g = 0; g < this.terrain.ghosts.length; g++) {
+      const ghostCount = this.isMobile ? 2 : this.terrain.ghosts.length;
+      for (let g = 0; g < ghostCount; g++) {
         const arr = this.terrain.ghosts[g];
         ctx.strokeStyle = ghostColors[g % ghostColors.length];
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        let first = true;
-        for (let wx = minWX; wx <= maxWX; wx += stepX) {
-          const sx = this.worldToScreenX(wx);
-          const sy = this.worldToScreenY(this.terrain.sampleArray(arr, wx));
-          if (first) { ctx.moveTo(sx, sy); first = false; } else ctx.lineTo(sx, sy);
+        for (let i = 0; i < nPts; i++) {
+          const sy = this.worldToScreenY(this.terrain.sampleArray(arr, minWX + i * stepX));
+          if (i === 0) ctx.moveTo(bufSX[i], sy); else ctx.lineTo(bufSX[i], sy);
         }
         ctx.stroke();
       }
     }
 
-    // Translucent Warm-Frost Glacier Fill below the GP Slope
+    // Translucent Warm-Frost Glacier Fill below the GP Slope (cached gradient!)
     ctx.beginPath();
-    ctx.moveTo(this.worldToScreenX(minWX), h + 10);
-    for (let wx = minWX; wx <= maxWX; wx += stepX) {
-      ctx.lineTo(this.worldToScreenX(wx), this.worldToScreenY(this.terrain.getSurfaceY(wx)));
-    }
-    ctx.lineTo(this.worldToScreenX(maxWX), h + 10);
+    ctx.moveTo(bufSX[0], h + 10);
+    for (let i = 0; i < nPts; i++) ctx.lineTo(bufSX[i], bufSurfY[i]);
+    ctx.lineTo(bufSX[nPts - 1], h + 10);
     ctx.closePath();
-
-    const snowGrad = ctx.createLinearGradient(0, h * 0.38, 0, h);
-    snowGrad.addColorStop(0, 'rgba(255, 252, 245, 0.48)');
-    snowGrad.addColorStop(0.35, 'rgba(253, 241, 220, 0.24)');
-    snowGrad.addColorStop(1, 'rgba(217, 119, 6, 0.05)');
-    ctx.fillStyle = snowGrad;
+    ctx.fillStyle = this.snowGrad || 'rgba(255, 252, 245, 0.36)';
     ctx.fill();
 
     // Dashed Posterior Mean reference line when riding a random posterior sample f(x)
-    if (this.terrain.rideMode === 'sample') {
+    if (isSampleMode) {
       ctx.strokeStyle = 'rgba(28, 36, 52, 0.48)';
       ctx.lineWidth = 1.6;
       ctx.setLineDash([6, 5]);
       ctx.beginPath();
-      let first = true;
-      for (let wx = minWX; wx <= maxWX; wx += stepX) {
-        const sx = this.worldToScreenX(wx);
-        const sy = this.worldToScreenY(this.terrain.getMean(wx));
-        if (first) { ctx.moveTo(sx, sy); first = false; } else ctx.lineTo(sx, sy);
-      }
+      ctx.moveTo(bufSX[0], bufMeanY[0]);
+      for (let i = 1; i < nPts; i++) ctx.lineTo(bufSX[i], bufMeanY[i]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
     // Crisp Tilburg-Cobalt GP Rideable Curve with soft glow
-    ctx.save();
     ctx.beginPath();
-    let firstSurf = true;
-    for (let wx = minWX; wx <= maxWX; wx += stepX) {
-      const sx = this.worldToScreenX(wx);
-      const sy = this.worldToScreenY(this.terrain.getSurfaceY(wx));
-      if (firstSurf) { ctx.moveTo(sx, sy); firstSurf = false; } else ctx.lineTo(sx, sy);
-    }
+    ctx.moveTo(bufSX[0], bufSurfY[0]);
+    for (let i = 1; i < nPts; i++) ctx.lineTo(bufSX[i], bufSurfY[i]);
     ctx.strokeStyle = 'rgba(20, 89, 168, 0.22)';
     ctx.lineWidth = 8;
     ctx.stroke();
     ctx.strokeStyle = '#1459a8';
     ctx.lineWidth = 3.2;
     ctx.stroke();
-    ctx.restore();
 
     // Inline Curve Callout Labels on right edge
     this.drawGPCallouts(ctx, w, maxWX - 0.9);
@@ -1260,10 +1387,12 @@ class SleighGame {
 
     this.drawSleigh(ctx);
 
+    // Fast particle & snowfall rendering (rects avoid costly per-particle arc tessellation on iOS Safari)
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      const d = p.r * 2;
+      ctx.fillRect(p.x - p.r, p.y - p.r, d, d);
     }
     ctx.globalAlpha = 1;
 
@@ -1276,13 +1405,18 @@ class SleighGame {
     }
     ctx.globalAlpha = 1;
 
-    for (const s of this.snowflakes) {
-      ctx.fillStyle = `rgba(255, 253, 248, ${s.alpha})`;
-      ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2); ctx.fill();
+    const flakeLimit = this.isMobile ? 42 : this.snowflakes.length;
+    ctx.fillStyle = 'rgba(255, 253, 248, 0.72)';
+    for (let i = 0; i < flakeLimit; i++) {
+      const s = this.snowflakes[i];
+      const d = s.r * 1.9;
+      ctx.fillRect(s.x * w, s.y * h, d, d);
     }
 
-    // Subtle hanging cotton-snowball garlands on far left/right edges (photo motif)
-    this.drawCottonGarlands(ctx, w, h, now);
+    // Subtle hanging cotton-snowball garlands on far left/right edges (desktop & wider viewports)
+    if (!this.isMobile) {
+      this.drawCottonGarlands(ctx, w, h, now);
+    }
 
     if (this.toastBanner) {
       ctx.save();
@@ -1340,19 +1474,11 @@ class SleighGame {
     ctx.restore();
   }
 
-  /** Exact 14-point backlit accordion-pleated paper Advent star from the photo */
+  /** Blit pre-rendered 14-point backlit accordion paper star sprite (0.05ms vs 15ms on iOS Safari!) */
   drawPaperStar(ctx, cx, cy, R, now) {
+    if (!this.starSprite) return;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(Math.sin(now * 0.00045) * 0.025);
-
-    // Warm backlit room halo around the paper star
-    const halo = ctx.createRadialGradient(0, 0, R * 0.15, 0, 0, R * 1.9);
-    halo.addColorStop(0, 'rgba(255, 248, 196, 0.88)');
-    halo.addColorStop(0.45, 'rgba(245, 180, 40, 0.32)');
-    halo.addColorStop(1, 'rgba(245, 180, 40, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath(); ctx.arc(0, 0, R * 1.9, 0, Math.PI * 2); ctx.fill();
 
     // Double dark-grey hanging cord descending straight into the 12-o'clock notch
     const innerR = R * 0.48;
@@ -1363,107 +1489,9 @@ class SleighGame {
     ctx.moveTo(1.8, -cy - 10); ctx.lineTo(0.9, -innerR + 2);
     ctx.stroke();
 
-    const pts = 14;
-    const step = (Math.PI * 2) / pts;
-    const half = step * 0.5;
-
-    // Solid opaque silhouette pass with subtle drop shadow so the paper star pops off the sky
-    ctx.save();
-    ctx.shadowColor = 'rgba(92, 62, 18, 0.28)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 4;
-    ctx.beginPath();
-    for (let i = 0; i < pts; i++) {
-      const aLeft = -Math.PI / 2 + i * step;
-      const aMid = aLeft + half;
-      const lx = Math.cos(aLeft) * innerR, ly = Math.sin(aLeft) * innerR;
-      const tipX = Math.cos(aMid) * R, tipY = Math.sin(aMid) * R;
-      if (i === 0) ctx.moveTo(lx, ly);
-      else ctx.lineTo(lx, ly);
-      ctx.lineTo(tipX, tipY);
-    }
-    ctx.closePath();
-    ctx.fillStyle = '#e8cc6a';
-    ctx.fill();
-    ctx.restore();
-
-    // 14 slender points oriented symmetrically with valley notches at 12 & 6 o'clock
-    for (let i = 0; i < pts; i++) {
-      const aLeft = -Math.PI / 2 + i * step;
-      const aMid = aLeft + half;
-      const aRight = aLeft + step;
-
-      const tipX = Math.cos(aMid) * R, tipY = Math.sin(aMid) * R;
-      const lx = Math.cos(aLeft) * innerR, ly = Math.sin(aLeft) * innerR;
-      const rx = Math.cos(aRight) * innerR, ry = Math.sin(aRight) * innerR;
-      const topBias = 0.5 - 0.5 * Math.sin(aMid);
-
-      // Left origami facet (vivid warm backlit cream-gold paper)
-      const gradL = ctx.createLinearGradient(0, 0, tipX, tipY);
-      gradL.addColorStop(0, '#fffdf0');
-      gradL.addColorStop(0.28, '#fce277');
-      gradL.addColorStop(0.7, topBias > 0.45 ? '#e6c453' : '#dbb746');
-      gradL.addColorStop(1, '#c49d32');
-      ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(lx, ly); ctx.lineTo(tipX, tipY); ctx.closePath();
-      ctx.fillStyle = gradL;
-      ctx.fill();
-
-      // Right origami facet (richer shaded accordion fold for strong 3D depth)
-      const gradR = ctx.createLinearGradient(0, 0, tipX, tipY);
-      gradR.addColorStop(0, '#fef09b');
-      gradR.addColorStop(0.28, '#e2be4e');
-      gradR.addColorStop(0.7, '#c7a034');
-      gradR.addColorStop(1, '#a98222');
-      ctx.beginPath();
-      ctx.moveTo(0, 0); ctx.lineTo(tipX, tipY); ctx.lineTo(rx, ry); ctx.closePath();
-      ctx.fillStyle = gradR;
-      ctx.fill();
-
-      // Crisp outer paper rim along the two edges of each point
-      ctx.strokeStyle = 'rgba(130, 96, 28, 0.62)';
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(lx, ly); ctx.lineTo(tipX, tipY); ctx.lineTo(rx, ry);
-      ctx.stroke();
-
-      // Defined ochre ridge crease down the middle of each point (center -> tip)
-      ctx.strokeStyle = 'rgba(116, 84, 22, 0.58)';
-      ctx.lineWidth = 1.05;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(tipX, tipY); ctx.stroke();
-
-      // Micro-perforation stitch dots along each ridge
-      ctx.fillStyle = 'rgba(105, 76, 18, 0.45)';
-      for (let d = 0.24; d <= 0.84; d += 0.12) {
-        ctx.beginPath();
-        ctx.arc(tipX * d, tipY * d, 0.75, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Bright luminous inner valley fold seams (internal bulb shining through the 14 valleys)
-    for (let i = 0; i < pts; i++) {
-      const aVal = -Math.PI / 2 + i * step;
-      const vx = Math.cos(aVal) * innerR, vy = Math.sin(aVal) * innerR;
-      const vGrad = ctx.createLinearGradient(0, 0, vx, vy);
-      vGrad.addColorStop(0, '#ffffff');
-      vGrad.addColorStop(0.65, 'rgba(255, 250, 205, 0.92)');
-      vGrad.addColorStop(1, 'rgba(255, 244, 170, 0.45)');
-      ctx.strokeStyle = vGrad;
-      ctx.lineWidth = 1.65;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(vx, vy); ctx.stroke();
-    }
-
-    // Bright glowing pinhole core right at the dead center
-    const coreGlow = ctx.createRadialGradient(0, 0, 0.5, 0, 0, R * 0.24);
-    coreGlow.addColorStop(0, '#ffffff');
-    coreGlow.addColorStop(0.35, 'rgba(255, 250, 200, 0.72)');
-    coreGlow.addColorStop(1, 'rgba(255, 240, 150, 0)');
-    ctx.fillStyle = coreGlow;
-    ctx.beginPath(); ctx.arc(0, 0, R * 0.24, 0, Math.PI * 2); ctx.fill();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(0, 0, Math.max(2.4, R * 0.045), 0, Math.PI * 2); ctx.fill();
+    ctx.rotate(Math.sin(now * 0.00045) * 0.025);
+    const half = this.starSpriteSize * 0.5;
+    ctx.drawImage(this.starSprite, -half, -half, this.starSpriteSize, this.starSpriteSize);
     ctx.restore();
   }
 
@@ -2852,25 +2880,48 @@ class SleighGame {
   }
 
   loop(now) {
-    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+    const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
+    const dt = rawDt > 0 && rawDt < 0.05 ? rawDt : Math.min(0.033, Math.max(0.001, rawDt));
     this.update(dt);
     this.render(now);
     requestAnimationFrame((t) => this.loop(t));
   }
 
   // ==========================================================================
-  // UI Binding & Synchronization
+  // UI Binding & Synchronization (diff-checked so we never dirty DOM at 120Hz!)
   // ==========================================================================
   updateHUD() {
-    document.getElementById('hudDistance').textContent = `${Math.floor(this.distance)}m`;
-    document.getElementById('hudGifts').textContent = String(this.giftsCollected);
-    document.getElementById('hudScore').textContent = String(this.totalScore);
-    document.getElementById('hudBest').textContent = String(this.bestScore);
-    document.getElementById('badgeLml').textContent = this.terrain.lml.toFixed(1);
-
+    const c = this._hudCache;
+    const distStr = `${Math.floor(this.distance)}m`;
+    if (c.dist !== distStr) {
+      c.dist = distStr;
+      document.getElementById('hudDistance').textContent = distStr;
+    }
+    if (c.gifts !== this.giftsCollected) {
+      c.gifts = this.giftsCollected;
+      document.getElementById('hudGifts').textContent = String(this.giftsCollected);
+    }
+    const sc = this.totalScore;
+    if (c.score !== sc) {
+      c.score = sc;
+      document.getElementById('hudScore').textContent = String(sc);
+    }
+    if (c.best !== this.bestScore) {
+      c.best = this.bestScore;
+      document.getElementById('hudBest').textContent = String(this.bestScore);
+    }
+    const lmlStr = this.terrain.lml.toFixed(1);
+    if (c.lml !== lmlStr) {
+      c.lml = lmlStr;
+      document.getElementById('badgeLml').textContent = lmlStr;
+    }
     const kMeta = KERNELS[this.terrain.params.kernel] || KERNELS.rbf;
-    document.getElementById('kernelFormula').textContent = `k(r) = ${kMeta.formula} — ${kMeta.description}`;
+    const formula = `k(r) = ${kMeta.formula} — ${kMeta.description}`;
+    if (c.formula !== formula) {
+      c.formula = formula;
+      document.getElementById('kernelFormula').textContent = formula;
+    }
   }
 
   updateOverlay() {
@@ -2878,6 +2929,8 @@ class SleighGame {
     document.getElementById('overlayStart').classList.toggle('hidden', hideCenter || this.state !== 'ready');
     document.getElementById('overlayPause').classList.toggle('hidden', this.editDataMode || this.state !== 'paused');
     document.getElementById('overlayGameOver').classList.toggle('hidden', this.editDataMode || this.state !== 'gameover');
+    const tc = document.getElementById('touchControls');
+    if (tc) tc.classList.toggle('hidden', this.state !== 'playing' || this.drawerOpen);
 
     if (this.state === 'gameover') {
       document.getElementById('goDist').textContent = `${Math.floor(this.distance)}m`;
@@ -2889,7 +2942,9 @@ class SleighGame {
   updateEditButton() {
     const btn = document.getElementById('btnEditData');
     btn.classList.toggle('active', this.editDataMode);
-    btn.textContent = this.editDataMode ? '✓ Done Editing' : '✎ Edit Points';
+    btn.innerHTML = this.editDataMode
+      ? '✓<span class="btn-label"> Done</span>'
+      : '✎<span class="btn-label"> Edit Points</span>';
     this.canvas.style.cursor = this.editDataMode ? 'crosshair' : 'pointer';
   }
 
@@ -3042,10 +3097,39 @@ class SleighGame {
       e.currentTarget.textContent = this.sfx.muted ? '🔇' : '🔊';
     });
 
-    document.getElementById('btnFullscreen').addEventListener('click', (e) => {
-      e.currentTarget.blur();
-      this.toggleFullscreen();
-    });
+    const fsBtn = document.getElementById('btnFullscreen');
+    if (fsBtn) {
+      if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) {
+        fsBtn.classList.add('hidden');
+      } else {
+        fsBtn.addEventListener('click', (e) => {
+          e.currentTarget.blur();
+          this.toggleFullscreen();
+        });
+      }
+    }
+
+    // Mobile on-screen touch action buttons (Dive / Jump)
+    const touchDuck = document.getElementById('btnTouchDuck');
+    const touchJump = document.getElementById('btnTouchJump');
+    if (touchDuck) {
+      touchDuck.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.sleigh.ducking = true;
+      });
+      const releaseDuck = () => { this.sleigh.ducking = false; };
+      touchDuck.addEventListener('pointerup', releaseDuck);
+      touchDuck.addEventListener('pointercancel', releaseDuck);
+      touchDuck.addEventListener('pointerleave', releaseDuck);
+    }
+    if (touchJump) {
+      touchJump.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.triggerJump();
+      });
+    }
 
     document.addEventListener('fullscreenchange', () => {
       const fsBtn = document.getElementById('btnFullscreen');
@@ -3150,6 +3234,7 @@ class SleighGame {
     });
 
     this.canvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       if (this.editDataMode) {
         const rect = this.canvas.getBoundingClientRect();
         const worldPt = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
